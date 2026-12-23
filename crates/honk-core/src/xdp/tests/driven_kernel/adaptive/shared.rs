@@ -234,23 +234,27 @@ async fn natural_and_fair(rig: &mut Rig) -> anyhow::Result<()> {
     let before_b = rig.b().state().await?;
     rig.a().ready.control.fairness(true)?;
     rig.b().ready.control.fairness(true)?;
-    let a = qualified(rig.a(), &before_a).await?;
-    let b = qualified(rig.b(), &before_b).await?;
-    ensure!(
-        a.fair_turns > before_a.fair_turns
-            && a.fair_thread == Some(a.owner_thread)
-            && b.fair_turns > before_b.fair_turns
-            && b.fair_thread == Some(b.owner_thread),
-        "Busy and competitor did not share an actual packet epoll thread: {a:?}, {b:?}"
-    );
+    qualified(rig.a(), &before_a).await?;
+    qualified(rig.b(), &before_b).await?;
+    // Polling can qualify within one Busy segment, before the competitor's first turn.
     let a = rig
         .a()
-        .wait_for(|state| queue_rx_advanced(&before_a.polling, &state.polling))
+        .wait_for(|state| {
+            state.fair_turns > before_a.fair_turns
+                && queue_rx_advanced(&before_a.polling, &state.polling)
+        })
         .await?;
     let b = rig
         .b()
-        .wait_for(|state| queue_rx_advanced(&before_b.polling, &state.polling))
+        .wait_for(|state| {
+            state.fair_turns > before_b.fair_turns
+                && queue_rx_advanced(&before_b.polling, &state.polling)
+        })
         .await?;
+    ensure!(
+        a.fair_thread == Some(a.owner_thread) && b.fair_thread == Some(b.owner_thread),
+        "Busy and competitor did not share an actual packet epoll thread: {a:?}, {b:?}"
+    );
     for name in ["dut0", "dut1"] {
         ensure!(
             a.polling
