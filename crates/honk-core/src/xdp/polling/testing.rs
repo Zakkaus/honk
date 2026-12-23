@@ -210,7 +210,7 @@ impl Control {
         if self.fair_enabled.load(std::sync::atomic::Ordering::SeqCst) {
             let mut state = self.fair_thread.lock().unwrap();
             state.0 += 1;
-            state.1 = Some(std::thread::current().id());
+            state.1 = Some(std::thread::spawn(|| std::thread::current().id()).join().unwrap());
             fd.write(1)?;
         }
         Ok(())
