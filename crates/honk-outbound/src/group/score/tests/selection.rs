@@ -312,6 +312,47 @@ fn all_tripped_tcp_ranks_and_admits_without_recovery_or_duplicate_metrics() {
 }
 
 #[test]
+fn tripped_tcp_fallback_rotates_after_each_failure_and_keeps_a_working_node() {
+    let nodes = [node("a"), node("b"), node("c")];
+    let gm = GroupManager::new(&[group("g", &nodes)], &nodes);
+    let ctx = context("example", IpVersion::V4);
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    for n in &nodes {
+        trip(&gm, "g", n.id, &ctx, now);
+    }
+    let admit = |t| {
+        let plan = gm.selection_plan_for_target("g", &ctx);
+        let entry = &plan.entries[0];
+        let flow = entry.feedback.as_ref().unwrap().admit(t).unwrap();
+        (entry.node.id, flow)
+    };
+    let (first, flow) = admit(at(1));
+    let (same, late) = admit(at(1));
+    assert_eq!(same, first);
+    flow.finish(ScoreOutcome::NodeFailure, false, false, at(4));
+    let (second, flow) = admit(at(5));
+    assert_ne!(second, first);
+    flow.finish(ScoreOutcome::Timeout, true, false, at(6));
+    let (third, flow) = admit(at(7));
+    assert!(third != first && third != second);
+    // A bad target or a success says nothing against the node.
+    flow.finish(ScoreOutcome::TargetFailure, true, false, at(8));
+    let (kept, flow) = admit(at(9));
+    assert_eq!(kept, third);
+    flow.finish(ScoreOutcome::Success, true, true, at(10));
+    let (kept, flow) = admit(at(11));
+    assert_eq!(kept, third);
+    flow.finish(ScoreOutcome::NodeFailure, false, false, at(12));
+    // An older result that settles late does not move the last failure back.
+    let (again, flow) = admit(at(13));
+    assert_eq!(again, first);
+    flow.finish(ScoreOutcome::NodeFailure, false, false, at(14));
+    late.finish(ScoreOutcome::NodeFailure, false, false, at(3));
+    assert_eq!(admit(at(15)).0, second);
+}
+
+#[test]
 fn tripped_parent_reuses_each_load_balance_pick_and_its_trace_once() {
     use crate::group::observation::GroupTrace;
     let nodes = [node("a"), node("b")];

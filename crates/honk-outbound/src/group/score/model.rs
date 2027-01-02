@@ -467,10 +467,16 @@ impl Score {
         hot.iter()
             .filter_map(|&id| {
                 let m = self.members.get(&id).filter(|m| !m.closed())?;
-                Some((m.failures, m.until, Some(id) != self.winner, id))
+                Some((
+                    m.recovery_tried_at,
+                    m.failures,
+                    m.until,
+                    Some(id) != self.winner,
+                    id,
+                ))
             })
             .min()
-            .map(|(_, _, _, id)| id)
+            .map(|(.., id)| id)
     }
 
     fn latency(&self, m: &Member) -> Duration {
@@ -1053,14 +1059,12 @@ impl Score {
         // Grace expiry, like explicit vote confirmation, follows business settlement.
         self.expire_canary(now);
         let current = scope.tenure == self.tenure;
+        let failed =
+            unanswered || outcome.is_node_failure() || matches!(outcome, Timeout | Io(_) | Other);
         if scope.calibration.is_some() {
-            let failed = current
-                && (unanswered
-                    || outcome.is_node_failure()
-                    || matches!(outcome, Timeout | Io(_) | Other));
             scope.settle_trial(
                 self,
-                if failed {
+                if current && failed {
                     TrialOutcome::Failure
                 } else {
                     TrialOutcome::Cancelled
@@ -1076,6 +1080,10 @@ impl Score {
             m.recovery_ok = 0;
             self.exit_fault(id, ctx, now);
             return self.target_fault(id, ctx, now);
+        }
+        // No lease changes the back-off of a tripped fallback, so rotate by the last failure.
+        if self.network == SelectionNetwork::Tcp && !half_open && !m.closed() && fresh && failed {
+            m.recovery_tried_at = m.recovery_tried_at.max(Some(now));
         }
         let episode = match outcome {
             Success => {
